@@ -219,7 +219,7 @@ function Chat({ project, projects, setActive }) {
             <div>{m.text}</div>
           </div>
         ))}
-        {!msgs.length && <p className="muted">Tag @Friday, @Jarvis or @Edith to talk to one. Use "/task goal" or @All to run Friday → Jarvis → Edith.</p>}
+        {!msgs.length && <p className="muted">Tag @Friday, @Jarvis or @Edith to talk to one, or @All to ask all three. Use "/task goal" to run Friday → Jarvis → Edith (link a GitHub repo first to get a branch and pull request).</p>}
         {sending && <p className="muted">Agents are working… a full task can take a minute or two.</p>}
         <div ref={endRef} />
       </div>
