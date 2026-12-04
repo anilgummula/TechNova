@@ -29,17 +29,27 @@ async def agent_doc(key: str) -> dict:
 async def project_context(pid: str) -> str:
     proj = await db.projects.find_one({"_id": ObjectId(pid)}) or {}
     mem = await db.project_memory.find_one({"project_id": pid}) or {}
-    recent = [m async for m in db.messages.find({"project_id": pid}).sort("created_at", -1).limit(8)]
+    recent = [m async for m in db.messages.find({"project_id": pid}).sort("created_at", -1).limit(12)]
     tasks = [t async for t in db.tasks.find({"project_id": pid}).sort("created_at", -1).limit(3)]
-    lines = [f"PROJECT: {proj.get('name', '?')} | repo: {proj.get('repo_url') or 'none'} | status: {proj.get('status', '?')}"]
+    repo = proj.get("repo_full_name") or "NOT LINKED (the founder must create or link one in the GitHub tab before /task can commit code)"
+    lines = [f"PROJECT: {proj.get('name', '?')} | GitHub repo: {repo} | status: {proj.get('status', '?')}"]
     if proj.get("description"):
         lines.append(f"DESCRIPTION: {proj['description']}")
     if mem.get("notes"):
         lines.append(f"PROJECT MEMORY (founder notes):\n{mem['notes']}")
     if tasks:
         lines.append("RECENT TASKS:\n" + "\n".join(f"- {t['goal']} [{t['status']}]" for t in tasks))
-    if recent:
-        lines.append("RECENT CHAT:\n" + "\n".join(f"{m['author']}: {m['text'][:400]}" for m in reversed(recent)))
+    if recent:  # newest first, generous per-message cap, honest marker when shortened
+        budget, chunks = 24000, []
+        for m in recent:
+            t = m["text"]
+            cap = min(len(t), 8000, budget)
+            if cap <= 0:
+                break
+            budget -= cap
+            more = f"\n[... {len(t) - cap} more characters not shown here]" if cap < len(t) else ""
+            chunks.append(f"{m['author']}: {t[:cap]}{more}")
+        lines.append("RECENT CHAT:\n" + "\n\n".join(reversed(chunks)))
     return "\n\n".join(lines)
 
 
