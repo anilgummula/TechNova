@@ -3,6 +3,7 @@
 Agent logic never imports a provider SDK. Switching GPT / Claude / Gemini is a config change
 (agent.provider + agent.model in MongoDB, editable in the AI Teams panel).
 """
+import asyncio
 from datetime import datetime, timezone
 import httpx
 from .config import settings
@@ -10,10 +11,13 @@ from .db import db
 
 
 class GatewayError(Exception):
-    pass
+    status: int | None = None
 
 
 TIMEOUT = httpx.Timeout(120.0, connect=10.0)
+TRANSIENT = {429, 500, 502, 503, 504}
+CUT = "\n\n[Output was cut off by the model's token limit.]"
+_TRANSPORT = None  # tests
 
 
 def _resolve(agent: dict) -> tuple[str, str, str]:
@@ -42,7 +46,9 @@ async def _openai(c, key, model, system, user, max_tokens):
     _check(r, "openai")
     d = r.json()
     u = d.get("usage", {})
-    return d["choices"][0]["message"]["content"] or "", u.get("prompt_tokens", 0), u.get("completion_tokens", 0)
+    ch = d["choices"][0]
+    text = (ch["message"]["content"] or "") + (CUT if ch.get("finish_reason") == "length" else "")
+    return text, u.get("prompt_tokens", 0), u.get("completion_tokens", 0)
 
 
 async def _anthropic(c, key, model, system, user, max_tokens):
@@ -54,6 +60,8 @@ async def _anthropic(c, key, model, system, user, max_tokens):
     d = r.json()
     text = "".join(b.get("text", "") for b in d.get("content", []) if b.get("type") == "text")
     u = d.get("usage", {})
+    if d.get("stop_reason") == "max_tokens":
+        text += CUT
     return text, u.get("input_tokens", 0), u.get("output_tokens", 0)
 
 
@@ -62,17 +70,21 @@ async def _google(c, key, model, system, user, max_tokens):
                      headers={"x-goog-api-key": key},
                      json={"systemInstruction": {"parts": [{"text": system}]},
                            "contents": [{"role": "user", "parts": [{"text": user}]}],
-                           "generationConfig": {"maxOutputTokens": max_tokens}})
+                           "generationConfig": {"maxOutputTokens": max_tokens * 2}})  # x2: thinking tokens count against this
     _check(r, "google")
     d = r.json()
-    parts = (d.get("candidates") or [{}])[0].get("content", {}).get("parts", [])
+    cand = (d.get("candidates") or [{}])[0]
+    parts = cand.get("content", {}).get("parts", [])
     u = d.get("usageMetadata", {})
-    return "".join(p.get("text", "") for p in parts), u.get("promptTokenCount", 0), u.get("candidatesTokenCount", 0)
+    text = "".join(p.get("text", "") for p in parts) + (CUT if cand.get("finishReason") == "MAX_TOKENS" else "")
+    return text, u.get("promptTokenCount", 0), u.get("candidatesTokenCount", 0)
 
 
 def _check(r: httpx.Response, provider: str):
     if r.status_code >= 400:
-        raise GatewayError(f"{provider} returned {r.status_code}: {r.text[:300]}")
+        err = GatewayError(f"{provider} returned {r.status_code}: {r.text[:300]}")
+        err.status = r.status_code
+        raise err
 
 
 ADAPTERS = {"openai": _openai, "anthropic": _anthropic, "google": _google}
@@ -88,11 +100,18 @@ async def complete(agent: dict, system: str, user: str, project_id: str,
         if used >= settings.daily_token_cap:
             raise GatewayError(f"Daily token cap reached ({used:,}/{settings.daily_token_cap:,}). "
                                "Raise DAILY_TOKEN_CAP in .env or wait until tomorrow (UTC).")
-    try:
-        async with httpx.AsyncClient(timeout=TIMEOUT) as c:
-            text, tin, tout = await ADAPTERS[provider](c, key, model, system, user, max_tokens)
-    except httpx.HTTPError as e:
-        raise GatewayError(f"{provider} request failed: {type(e).__name__}")
+    for attempt in range(3):  # retry overloaded/rate-limited providers (e.g. Gemini 503) with backoff
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT, transport=_TRANSPORT) as c:
+                text, tin, tout = await ADAPTERS[provider](c, key, model, system, user, max_tokens)
+            break
+        except httpx.HTTPError as e:
+            if attempt == 2:
+                raise GatewayError(f"{provider} request failed after 3 tries: {type(e).__name__}")
+        except GatewayError as e:
+            if e.status not in TRANSIENT or attempt == 2:
+                raise
+        await asyncio.sleep(2 if attempt == 0 else 6)
     await db.api_usage.insert_one({
         "project_id": project_id, "task_id": task_id, "agent": agent["key"],
         "provider": provider, "model": model, "input_tokens": tin, "output_tokens": tout,
