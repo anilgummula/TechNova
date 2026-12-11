@@ -18,6 +18,8 @@ TIMEOUT = httpx.Timeout(120.0, connect=10.0)
 TRANSIENT = {429, 500, 502, 503, 504}
 CUT = "\n\n[Output was cut off by the model's token limit.]"
 _TRANSPORT = None  # tests
+# used when neither the agent nor .env names a model
+DEFAULT_MODELS = {"google": "gemini-3.8-flash"}
 
 
 def _resolve(agent: dict) -> tuple[str, str, str]:
@@ -28,9 +30,15 @@ def _resolve(agent: dict) -> tuple[str, str, str]:
               "google": settings.google_model}
     if provider not in keys:
         raise GatewayError(f"Unknown provider '{provider}'")
+    chosen = agent.get("model")
     if not keys[provider]:
-        raise GatewayError(f"No API key for {provider}. Add {provider.upper()}_API_KEY to .env and restart.")
-    model = agent.get("model") or models[provider]
+        # agents start out on OpenAI: use whichever provider actually has a key
+        fallback = next((p for p, k in keys.items() if k), None)
+        if not fallback:
+            raise GatewayError("No AI API key found. Add GOOGLE_API_KEY (Gemini), OPENAI_API_KEY or "
+                               "ANTHROPIC_API_KEY to .env, then run: docker compose up -d --build backend")
+        provider, chosen = fallback, None  # the agent's model ID belongs to the other provider
+    model = chosen or models[provider] or DEFAULT_MODELS.get(provider)
     if not model:
         raise GatewayError(f"No model set for {agent['name']} ({provider}). "
                            "Set one in AI Teams or via the *_MODEL env var.")
