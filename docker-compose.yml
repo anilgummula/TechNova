@@ -40,7 +40,7 @@ services:
       RUNNER_URL: http://runner:8001
       DEPLOYER_URL: http://deployer:8002
       APPS_HTTP_PORT: ${APPS_HTTP_PORT:-8081}
-      CORS_ORIGINS: http://localhost:${FRONTEND_PORT:-3000}
+      CORS_ORIGINS: ${CORS_ORIGINS:-*}
     depends_on: [mongo, redis, runner, deployer]
     ports: ["${BACKEND_PORT:-8000}:8000"]
     volumes: [uploads:/data/uploads]
@@ -48,7 +48,8 @@ services:
     build:
       context: ./frontend
       args:
-        NEXT_PUBLIC_API_URL: http://localhost:${BACKEND_PORT:-8000}
+        NEXT_PUBLIC_API_URL: auto
+        NEXT_PUBLIC_API_PORT: ${BACKEND_PORT:-8000}
     depends_on: [backend]
     ports: ["${FRONTEND_PORT:-3000}:3000"]
 networks:

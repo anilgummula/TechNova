@@ -17,6 +17,12 @@ Stack: Next.js + FastAPI + MongoDB + Redis, all in Docker.
 4. **AI Teams** tab: for Friday, Jarvis and Edith pick the provider whose key you added and type its **Model ID**.
 5. **Infrastructure** tab: services should be green (GitHub and runner details come in later steps).
 
+### Running on a remote server (not your own PC)
+Open the UI at `http://<server-ip-or-name>:3000`. The UI finds the API on the same server (port 8000) by itself.
+Allow ports 3000 and 8000 (and 8081 for deployed apps) in the server firewall. For deployed apps set
+`APPS_BASE_DOMAIN=<server-ip>.nip.io` in `.env` (e.g. `192.168.1.50.nip.io`), because `*.localhost` only works on the same machine.
+For internet use, follow DEPLOY_VPS.md (HTTPS) instead of opening ports.
+
 ### Ports (8080 is NOT used)
 | What | Default | Change in `.env` |
 |---|---|---|

@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { api, BASE, clearToken, getToken } from "@/lib/api";
+import { api, apiBase, clearToken, getToken } from "@/lib/api";
 
 const AGENTS = ["Friday", "Jarvis", "Edith", "All"];
 
@@ -758,7 +758,7 @@ function CodeWorkspace({ project }) {
   async function download() {
     setErr("");
     try {
-      const res = await fetch(`${BASE}/api/projects/${pid}/code/zip`, { headers: { Authorization: `Bearer ${getToken()}` } });
+      const res = await fetch(`${apiBase()}/api/projects/${pid}/code/zip`, { headers: { Authorization: `Bearer ${getToken()}` } });
       if (!res.ok) throw new Error("Download failed");
       const url = URL.createObjectURL(await res.blob());
       const a = document.createElement("a"); a.href = url; a.download = `${project.slug}.zip`; a.click(); URL.revokeObjectURL(url);
