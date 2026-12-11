@@ -45,7 +45,11 @@ async def _req(method: str, path: str, allow: tuple = (), **kw) -> httpx.Respons
         raise GitHubError(f"GitHub request failed: {type(e).__name__}")
     if r.status_code >= 300 and r.status_code not in allow:
         try:
-            msg = r.json().get("message", r.text[:200])
+            d = r.json()
+            msg = d.get("message", r.text[:200])
+            why = "; ".join(e["message"] for e in d.get("errors", []) if isinstance(e, dict) and e.get("message"))
+            if why:
+                msg += f" ({why})"
         except Exception:
             msg = r.text[:200]
         raise GitHubError(f"GitHub {r.status_code}: {msg}")
@@ -102,8 +106,14 @@ async def create_repo(name: str, private: bool, description: str = "") -> dict:
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", name):
         raise GitHubError("Repo name: letters, digits, . _ - only")
     path = f"/orgs/{settings.github_org}/repos" if settings.github_org else "/user/repos"
-    r = await _req("POST", path, json={"name": name, "private": private, "auto_init": True,
-                                       "description": description[:300]})
+    try:
+        r = await _req("POST", path, json={"name": name, "private": private, "auto_init": True,
+                                           "description": " ".join(description.split())[:300]})
+    except GitHubError as e:
+        if str(e).startswith(("GitHub 403", "GitHub 404")):
+            raise GitHubError(f"{e}. GITHUB_TOKEN may not be allowed to create repos: a fine-grained token needs "
+                              "Repository access 'All repositories' and Administration: Read and write.")
+        raise
     return r.json()
 
 
