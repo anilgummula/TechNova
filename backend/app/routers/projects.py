@@ -90,5 +90,7 @@ async def delete_project(pid: str, user=Depends(current_user)):
     await db.messages.delete_many({"project_id": pid})
     await db.files.delete_many({"project_id": pid})
     await db.tasks.delete_many({"project_id": pid})
+    await db.project_files.delete_many({"project_id": pid})
+    await db.project_workspace.delete_many({"project_id": pid})
     await db.project_memory.delete_many({"project_id": pid})
     await audit(str(user["_id"]), "project.delete", pid)

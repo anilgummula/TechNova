@@ -2,6 +2,7 @@ from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
+    environment: str = "development"
     mongo_url: str = "mongodb://localhost:27017"
     redis_url: str = "redis://localhost:6379/0"
     db_name: str = "technova_core"
@@ -35,7 +36,8 @@ class Settings(BaseSettings):
     deployer_url: str = ""
     deployer_key: str = ""
     apps_base_domain: str = "localhost"
-    apps_http_port: int = 80
+    apps_http_port: int = 8081  # host port Traefik listens on for deployed apps (local mode)
+    apps_tls: bool = False  # true on the VPS: deployed apps are served over HTTPS
     monitor_interval: int = 60
     incident_webhook_url: str = ""  # optional Slack/Discord-style webhook for incidents
 

@@ -45,22 +45,56 @@ SYSTEMS = {
 }
 
 PLAN_SYSTEM = ("You are Friday, TechNova's manager. Turn the founder's request into a task. "
+               "Acceptance criteria must describe the SOFTWARE only: behaviour, files, appearance, quality. Never criteria about "
+               "repositories, linking, commits, pull requests, deployment or QA process; the platform handles those. "
                "Respond with ONLY a JSON object, no prose, no code fences: "
                '{"goal": "one sentence", "acceptance_criteria": ["3 to 6 short, testable criteria"]}')
 
-JARVIS_REPO_SYSTEM = ("You are Jarvis, TechNova's development AI, working in a Git repository. "
-                      "Implement the task by returning ONLY a JSON object, no prose, no code fences: "
-                      '{"summary": "what you changed and why", "files": [{"path": "relative/path.ext", "content": "FULL file content"}]}. '
-                      "Include the complete final content of every file you create or modify (max 15 files). "
-                      "Follow the existing stack and conventions shown in the repo context. Add tests when practical. "
-                      "If this is a website or app that should be deployable on TechNova, include a Dockerfile at the repo root that EXPOSEs one port "
-                      "(static sites: FROM nginxinc/nginx-unprivileged:alpine, COPY the files to /usr/share/nginx/html, EXPOSE 8080). "
-                      "Never touch .github/, .git/ or .env files and never include secrets.")
+JARVIS_FILES_SYSTEM = (
+    "You are Jarvis, TechNova's development AI, working in the project's code workspace (files and folders the founder can see "
+    "and edit in the Code tab). Implement the task and return the files in EXACTLY this format, with no other prose:\n"
+    "SUMMARY: one or two sentences on what you built or changed\n"
+    "<<<FILE path/to/file.ext>>>\n"
+    "complete file content, exactly as it should be saved\n"
+    "<<<END>>>\n"
+    "Repeat the FILE block for every file you create or change (max 15). Always give the COMPLETE file, never a fragment. "
+    "Do not wrap anything in markdown fences and do not escape quotes. Keep each file compact (aim under 12,000 characters) "
+    "so it is never cut off. Follow the existing files and conventions shown in the workspace context. "
+    "If this is a website or app that should be deployable on TechNova, include a Dockerfile at the root that EXPOSEs one port "
+    "(static sites: FROM python:3.12-slim, WORKDIR /app, COPY . ., USER 1000, EXPOSE 8090, CMD [\"python\", \"-m\", \"http.server\", \"8090\"]; never use port 8080). "
+    "Never touch .github/, .git/ or .env files and never include secrets."
+)
+
+FILE_BLOCK = re.compile(r"<<<FILE[ \t]+(.+?)[ \t]*>>>[ \t]*\r?\n(.*?)\r?\n?<<<END>>>", re.S)
+
+
+def parse_files(text: str) -> tuple[str, list[dict]]:
+    """Parse Jarvis's reply into (summary, files). Falls back to JSON if the model used it."""
+    import json
+    summary = ""
+    m = re.search(r"SUMMARY:[ \t]*(.+)", text)
+    if m:
+        summary = m.group(1).strip()
+    files = [{"path": p.strip(), "content": c} for p, c in FILE_BLOCK.findall(text)]
+    if not files:
+        j = re.search(r"\{.*\}", text, re.S)
+        if j:
+            try:
+                d = json.loads(j.group(0))
+                if isinstance(d, dict) and isinstance(d.get("files"), list):
+                    return str(d.get("summary") or summary), d["files"]
+            except json.JSONDecodeError:
+                pass
+    return summary, files
+
 
 QA_SYSTEM = ("You are Edith, TechNova's independent QA. Judge the submitted work strictly against the "
              "acceptance criteria. You cannot run code; review by reading. Respond with ONLY a JSON object, "
              'no prose, no code fences: {"verdict": "pass" or "fail", "summary": "one or two sentences", '
-             '"findings": ["specific issues, empty if pass"]}. Fail if any criterion is unmet or unverifiable from the work.')
+             '"findings": ["specific issues, empty if pass"]}. Fail if any criterion is unmet or unverifiable from the work. '
+             "The submitted files are shown IN FULL; the system marks any shortening explicitly with '[... more characters not shown]'. "
+             "Never claim a file is truncated unless you can see it end mid-statement, and an automated check result (if present) "
+             "outranks your own reading. Judge only the software, not the repository or the process.")
 
 
 def is_pipeline(text: str) -> bool:

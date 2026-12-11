@@ -12,4 +12,5 @@ async def ensure_indexes():
     await db.projects.create_index([("owner_id", 1), ("slug", 1)], unique=True)
     await db.messages.create_index([("project_id", 1), ("created_at", 1)])
     await db.audit_events.create_index("created_at")
+    await db.project_files.create_index([("project_id", 1), ("path", 1)], unique=True)
     await db.project_secrets.create_index([("project_id", 1), ("env", 1), ("name", 1)], unique=True)

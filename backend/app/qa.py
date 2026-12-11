@@ -11,14 +11,15 @@ def enabled() -> bool:
     return bool(settings.runner_url)
 
 
-async def run_tests(pid: str, task_id: str, repo: str, sha: str) -> dict | None:
+async def run_tests(pid: str, task_id: str, repo: str | None, sha: str | None, data: bytes | None = None) -> dict | None:
     if not enabled():
         return None
     started = datetime.now(timezone.utc)
     try:
         if not settings.runner_key:
             raise RuntimeError("RUNNER_KEY is not set")
-        data = await gh.zipball(repo, sha)
+        if data is None:
+            data = await gh.zipball(repo, sha)
         async with httpx.AsyncClient(timeout=httpx.Timeout(900.0, connect=10.0)) as c:
             r = await c.post(f"{settings.runner_url}/run", files={"source": ("src.zip", data)},
                              headers={"X-Runner-Key": settings.runner_key})

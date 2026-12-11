@@ -44,12 +44,53 @@ STACKS = {
                  "if [ -f requirements.txt ]; then pip install -q --no-cache-dir -r requirements.txt; fi",
         "test": ". .venv/bin/activate && python -m pytest -q --maxfail=5 -p no:cacheprovider",
         "no_tests": [5], "net_in_test": False},
+    "static": {
+        "image": "node:20-slim",
+        "setup": "true",
+        "test": "node .technova_check.js",
+        "no_tests": [], "net_in_test": False},
     "java": {  # Maven resolves test plugins lazily, so it keeps network during tests
         "image": "maven:3.9-eclipse-temurin-21",
         "setup": "mvn -B -q -Dmaven.repo.local=/work/.m2 -DskipTests test",
         "test": "mvn -B -Dmaven.repo.local=/work/.m2 test",
         "no_tests": [], "net_in_test": True},
 }
+
+# Static sites (index.html, no package.json etc.): a real completeness + syntax check, no dependencies.
+STATIC_CHECK_JS = r"""
+const fs = require('fs'), path = require('path'), vm = require('vm');
+const problems = []; let n = 0;
+function walk(d) {
+  for (const f of fs.readdirSync(d, { withFileTypes: true })) {
+    if (['node_modules', '.git', '.venv'].includes(f.name)) continue;
+    const p = path.join(d, f.name);
+    if (f.isDirectory()) walk(p); else if (/\.html?$/i.test(f.name)) check(p);
+  }
+}
+function check(p) {
+  n++;
+  const t = fs.readFileSync(p, 'utf8'), rel = path.relative('.', p);
+  if (!/<!doctype html/i.test(t)) problems.push(rel + ': missing <!DOCTYPE html>');
+  if (!/<\/body>/i.test(t)) problems.push(rel + ': missing </body>');
+  if (!/<\/html>\s*$/i.test(t.trim())) problems.push(rel + ': does not end with </html> (file looks cut off)');
+  const re = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi; let m;
+  while ((m = re.exec(t))) {
+    const attrs = m[1], type = (attrs.match(/type\s*=\s*["']?([^"'\s>]+)/i) || [])[1];
+    if (/\bsrc\s*=/i.test(attrs)) continue;
+    if (type && !/^(text|application)\/javascript$/i.test(type)) continue;
+    try { new vm.Script(m[2]); } catch (e) { problems.push(rel + ': JavaScript syntax error: ' + e.message); }
+  }
+  for (const c of t.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) {
+    const o = (c[1].match(/\{/g) || []).length, k = (c[1].match(/\}/g) || []).length;
+    if (o !== k) problems.push(rel + ': CSS braces unbalanced (' + o + ' { vs ' + k + ' })');
+  }
+}
+walk('.');
+if (!n) problems.push('no .html files found');
+console.log('static check: ' + n + ' html file(s)');
+if (problems.length) { console.log(problems.join('\n')); process.exit(1); }
+console.log('OK: complete HTML, valid inline JavaScript, balanced CSS');
+"""
 
 SECRET_PATTERNS = [
     ("private key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----")),
@@ -237,12 +278,15 @@ def run(source: UploadFile = File(...), x_runner_key: str = Header(default="")):
     stack = spec.get("stack") if spec.get("stack") in STACKS else (
         "node" if "package.json" in names else
         "python" if names & {"requirements.txt", "pyproject.toml", "setup.py"} else
-        "java" if "pom.xml" in names else None)
+        "java" if "pom.xml" in names else
+        "static" if "index.html" in names else None)
     started = time.time()
     findings = scan(files)
     if not stack:
         return {"status": "unsupported", "stack": None, "security": findings, "log_tail": "",
                 "duration": 0, "note": "No package.json, requirements.txt/pyproject.toml or pom.xml at repo root"}
+    if stack == "static":
+        files[".technova_check.js"] = (STATIC_CHECK_JS.encode(), 0o644)
     setup = str(spec.get("setup") or STACKS[stack]["setup"])[:600]
     test = str(spec.get("test") or STACKS[stack]["test"])[:600]
     try:

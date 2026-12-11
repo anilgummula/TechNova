@@ -12,8 +12,9 @@ from langgraph.graph import END, StateGraph
 from . import gateway
 from . import github as gh
 from . import qa
-from .agents import (JARVIS_REPO_SYSTEM, PLAN_SYSTEM, QA_SYSTEM, SYSTEMS, is_pipeline,
-                     parse_mentions, strip_tags)
+from . import workspace as ws
+from .agents import (JARVIS_FILES_SYSTEM, PLAN_SYSTEM, QA_SYSTEM, SYSTEMS, is_pipeline,
+                     parse_files, parse_mentions, strip_tags)
 from .config import settings
 from .db import db
 
@@ -37,6 +38,9 @@ async def project_context(pid: str) -> str:
         lines.append(f"DESCRIPTION: {proj['description']}")
     if mem.get("notes"):
         lines.append(f"PROJECT MEMORY (founder notes):\n{mem['notes']}")
+    files = await ws.paths_summary(pid)
+    if files:
+        lines.append(files)
     if tasks:
         lines.append("RECENT TASKS:\n" + "\n".join(f"- {t['goal']} [{t['status']}]" for t in tasks))
     if recent:  # newest first, generous per-message cap, honest marker when shortened
@@ -126,50 +130,42 @@ async def n_friday(s: S) -> S:
 
 
 async def n_jarvis(s: S) -> S:
-    out = s["out"]
+    out, pid = s["out"], s["pid"]
     retry = ""
     if s.get("findings"):
-        retry = ("\n\nEDITH'S QA FINDINGS TO FIX (previous attempt failed):\n" +
+        retry = ("\n\nREVIEWER FINDINGS TO FIX (previous attempt failed):\n" +
                  "\n".join(f"- {f}" for f in s["findings"]) +
-                 f"\n\nPREVIOUS WORK:\n{s.get('work', '')[:6000]}")
-    prompt = (f"{s['context']}\n\nTASK: {s['goal']}\nACCEPTANCE CRITERIA:\n" +
-              "\n".join(f"- {c}" for c in s["criteria"]) + retry)
+                 "\n\nReturn the complete corrected files.")
     attempts = s.get("attempts", 0) + 1
-    agent = await agent_doc("jarvis")
-
-    if not s.get("repo"):  # no repository linked: Phase 3 behaviour (code in chat)
-        work = await gateway.complete(agent, SYSTEMS["jarvis"], prompt, s["pid"], s["task_id"], max_tokens=6000)
-        await db.tasks.update_one({"_id": ObjectId(s["task_id"])}, {"$set": {"work": work}})
-        await handoff(s["task_id"], s["pid"], "jarvis", "edith", "in_qa", f"Implementation attempt {attempts} submitted")
-        await post(s["pid"], "jarvis", work, out)
-        return {"work": work, "attempts": attempts, "out": out}
-
-    repo_ctx = await gh.repo_context(s["repo"], s.get("branch") or s["base"])
-    text = await gateway.complete(agent, JARVIS_REPO_SYSTEM, f"{prompt}\n\n{repo_ctx}",
-                                  s["pid"], s["task_id"], max_tokens=12000)
-    d = parse_json(text) or {}
+    if s.get("repo") and not await ws.rows(pid):  # first run on an existing repo: start from its code
+        try:
+            await ws.pull(pid, s["repo"])
+        except gh.GitHubError:
+            pass  # empty or unreadable repo: start from scratch
+    prompt = (f"{s['context']}\n\nTASK: {s['goal']}\nACCEPTANCE CRITERIA:\n" +
+              "\n".join(f"- {c}" for c in s["criteria"]) + retry + "\n\n" + await ws.context(pid))
+    text = await gateway.complete(await agent_doc("jarvis"), JARVIS_FILES_SYSTEM, prompt, pid,
+                                  s["task_id"], max_tokens=12000)
+    summary, files = parse_files(text)
+    err = ""
     try:
-        changes = gh.validate_changes(d.get("files"))
-        err = ""
+        changes = gh.validate_changes(files)
     except gh.PolicyError as e:
         changes, err = [], str(e)
     if not changes:
-        msg = f"Jarvis could not produce a valid change set: {err or 'output was not valid JSON'}"
-        await post(s["pid"], "jarvis", msg, out)
-        return {"changes": [], "attempts": attempts, "verdict": "fail", "summary": msg,
-                "findings": [msg], "out": out}
-    summary = str(d.get("summary") or "Changes prepared")
-    work = summary + "\nFiles: " + ", ".join(p for p, _ in changes)
+        msg = f"Jarvis did not return a usable set of files: {err or 'no <<<FILE ...>>> blocks found'}"
+        await post(pid, "jarvis", msg, out)
+        return {"changes": [], "attempts": attempts, "verdict": "fail", "summary": msg, "findings": [msg], "out": out}
+    await ws.replace_many(pid, changes, "jarvis")
+    work = (summary or "Changes prepared") + "\nFiles: " + ", ".join(p for p, _ in changes)
     await db.tasks.update_one({"_id": ObjectId(s["task_id"])}, {"$set": {"work": work}})
-    await post(s["pid"], "jarvis", work, out)
+    await post(pid, "jarvis", work + "\nSaved to the Code tab.", out)
     return {"changes": changes, "work": work, "attempts": attempts, "out": out}
 
 
 def after_jarvis(s: S) -> str:
-    if not s.get("repo"):
-        return "edith"
     if s.get("changes"):
-        return "commit_pr"
+        return "commit_pr" if s.get("repo") else "test"
     return "jarvis" if s["attempts"] <= settings.max_qa_retries else "finalize"
 
 
@@ -200,23 +196,39 @@ async def n_commit(s: S) -> S:
 
 
 async def n_test(s: S) -> S:
-    run = await qa.run_tests(s["pid"], s["task_id"], s["repo"], s["commit"])
+    if not qa.enabled():
+        return {"run": None}
+    repo, sha = s.get("repo"), s.get("commit")
+    data = None if (repo and sha) else await ws.to_zip(s["pid"])  # no repo yet: test the workspace itself
+    run = await qa.run_tests(s["pid"], s["task_id"], repo, sha, data)
     if not run:
         return {"run": None}
     await post(s["pid"], "edith", qa.summary_line(run), s["out"])
     return {"run": run}
 
 
+def render_files(changes, budget: int = 60000) -> str:
+    """Whole files only. Anything that does not fit is named, never cut mid-file."""
+    shown, omitted, used = [], [], 0
+    for path, data in changes:
+        t = data.decode(errors="replace")
+        if used + len(t) > budget:
+            omitted.append(path)
+            continue
+        used += len(t)
+        shown.append(f"### {path} ({len(t)} characters, shown in full)\n{t}")
+    out = "SUBMITTED FILES:\n" + "\n\n".join(shown)
+    if omitted:
+        out += ("\n\n[Not shown only because of the review window; this is NOT a defect in the work: "
+                + ", ".join(omitted) + "]")
+    return out
+
+
 async def n_edith(s: S) -> S:
     out = s["out"]
-    if s.get("repo") and s.get("pr_number"):
-        files = await gh.pr_files(s["repo"], s["pr_number"])
-        submitted = "PULL REQUEST DIFF:\n" + "\n".join(
-            f"### {f['filename']} ({f['status']})\n{f['patch'][:3000]}" for f in files)
-    else:
-        submitted = f"SUBMITTED WORK:\n{s['work']}"
+    submitted = render_files(s.get("changes") or [])
     prompt = (f"TASK: {s['goal']}\nACCEPTANCE CRITERIA:\n" + "\n".join(f"- {c}" for c in s["criteria"]) +
-              f"\n\n{submitted[:12000]}\n\n{qa.evidence(s.get('run'))}")
+              f"\n\n{submitted}\n\n{qa.evidence(s.get('run'))}")
     text = await gateway.complete(await agent_doc("edith"), QA_SYSTEM, prompt, s["pid"], s["task_id"])
     r = parse_json(text) or {}
     verdict = "pass" if str(r.get("verdict", "")).lower() == "pass" else "fail"
@@ -245,7 +257,8 @@ async def n_finalize(s: S) -> S:
                   "ready_for_review" if ok else "failed_qa", s["summary"], s.get("branch"), s.get("commit"))
     if ok:
         msg = ("Task passed QA. Review and merge the pull request from the Tasks tab: " + s["pr_url"]
-               if s.get("pr_url") else "Task passed QA and is ready for your review.")
+               if s.get("pr_url") else "Task passed QA. The files are in the Code tab: review them, then link a GitHub repo "
+               "and use Push to GitHub to open a pull request.")
     else:
         msg = "Task did not pass QA after retries. Open Tasks to see Edith's findings."
         if s.get("pr_url"):
@@ -263,7 +276,7 @@ def build_graph():
     g.add_node("finalize", n_finalize)
     g.set_entry_point("friday")
     g.add_edge("friday", "jarvis")
-    g.add_conditional_edges("jarvis", after_jarvis, {"commit_pr": "commit_pr", "edith": "edith",
+    g.add_conditional_edges("jarvis", after_jarvis, {"commit_pr": "commit_pr", "test": "test",
                                                       "jarvis": "jarvis", "finalize": "finalize"})
     g.add_node("test", n_test)
     g.add_edge("commit_pr", "test")

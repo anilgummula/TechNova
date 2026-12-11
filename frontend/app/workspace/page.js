@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { api, clearToken, getToken } from "@/lib/api";
+import { api, BASE, clearToken, getToken } from "@/lib/api";
 
 const AGENTS = ["Friday", "Jarvis", "Edith", "All"];
 
@@ -31,7 +31,7 @@ export default function Workspace() {
     <div className="shell">
       <aside className="nav">
         <h2>TECHNOVA</h2>
-        {[["chat", "Chat"], ["projects", "Projects"], ["tasks", "Tasks"], ["github", "GitHub"], ["deploy", "Deployments"], ["approvals", "Approvals"], ["secrets", "Secrets"], ["infra", "Infrastructure"], ["logs", "Logs & Usage"], ["agents", "AI Teams"]].map(([k, l]) => (
+        {[["chat", "Chat"], ["code", "Code"], ["projects", "Projects"], ["tasks", "Tasks"], ["github", "GitHub"], ["deploy", "Deployments"], ["approvals", "Approvals"], ["secrets", "Secrets"], ["infra", "Infrastructure"], ["logs", "Logs & Usage"], ["agents", "AI Teams"]].map(([k, l]) => (
           <button key={k} className={view === k ? "on" : ""} onClick={() => setView(k)}>{l}</button>
         ))}
         <div className="grow" />
@@ -44,6 +44,7 @@ export default function Workspace() {
           <Projects projects={projects} reload={loadProjects}
             select={(p) => { setActive(p); setView("chat"); }} />
         )}
+        {view === "code" && <CodeWorkspace project={active} />}
         {view === "tasks" && <Tasks project={active} />}
         {view === "github" && <GitHubPanel project={active} />}
         {view === "deploy" && <Deployments project={active} />}
@@ -694,6 +695,115 @@ function Secrets({ project }) {
           </div>
         ))}
         {!rows.length && <p className="muted">No secrets yet.</p>}
+      </div>
+    </div>
+  );
+}
+
+function CodeWorkspace({ project }) {
+  const [info, setInfo] = useState(null);
+  const [path, setPath] = useState("");
+  const [text, setText] = useState("");
+  const [orig, setOrig] = useState("");
+  const [err, setErr] = useState("");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const pid = project?.id;
+  const dirty = path && text !== orig;
+
+  const load = useCallback(async () => {
+    if (!pid) return;
+    try { setInfo(await api(`/projects/${pid}/code`)); } catch (x) { setErr(x.message); }
+  }, [pid]);
+  useEffect(() => { setPath(""); setText(""); setOrig(""); load(); }, [pid, load]);
+
+  async function open(p) {
+    if (dirty && !confirm("Discard unsaved changes to the open file?")) return;
+    setErr(""); setNote("");
+    try {
+      const f = await api(`/projects/${pid}/code/file?path=${encodeURIComponent(p)}`);
+      setPath(f.path); setText(f.content); setOrig(f.content);
+    } catch (x) { setErr(x.message); }
+  }
+  async function save() {
+    setErr(""); setNote("");
+    try { await api(`/projects/${pid}/code/file`, { method: "PUT", body: { path, content: text } }); setOrig(text); setNote("Saved"); await load(); }
+    catch (x) { setErr(x.message); }
+  }
+  async function newFile() {
+    const p = prompt("New file path (folders allowed, e.g. src/app.js):");
+    if (!p) return;
+    setErr(""); setNote("");
+    try { await api(`/projects/${pid}/code/file`, { method: "PUT", body: { path: p.trim(), content: "" } }); await load(); await open(p.trim()); }
+    catch (x) { setErr(x.message); }
+  }
+  async function remove() {
+    if (!confirm(`Delete ${path}?`)) return;
+    setErr(""); setNote("");
+    try { await api(`/projects/${pid}/code/file?path=${encodeURIComponent(path)}`, { method: "DELETE" }); setPath(""); setText(""); setOrig(""); await load(); }
+    catch (x) { setErr(x.message); }
+  }
+  async function pull() {
+    if (!confirm("Replace the whole workspace with the GitHub version? Unpushed edits are lost.")) return;
+    setBusy(true); setErr(""); setNote("");
+    try { const r = await api(`/projects/${pid}/code/pull`, { method: "POST" }); setNote(`Pulled ${r.files} files from ${r.commit} (skipped ${r.skipped}).`); setPath(""); setText(""); setOrig(""); await load(); }
+    catch (x) { setErr(x.message); } finally { setBusy(false); }
+  }
+  async function push() {
+    if (dirty && !confirm("You have unsaved changes in the open file. Push without them?")) return;
+    setBusy(true); setErr(""); setNote("");
+    try { const r = await api(`/projects/${pid}/code/push`, { method: "POST", body: { message: "" } }); setNote(`Pull request opened: ${r.pr_url}`); await load(); }
+    catch (x) { setErr(x.message); } finally { setBusy(false); }
+  }
+  async function download() {
+    setErr("");
+    try {
+      const res = await fetch(`${BASE}/api/projects/${pid}/code/zip`, { headers: { Authorization: `Bearer ${getToken()}` } });
+      if (!res.ok) throw new Error("Download failed");
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement("a"); a.href = url; a.download = `${project.slug}.zip`; a.click(); URL.revokeObjectURL(url);
+    } catch (x) { setErr(x.message); }
+  }
+
+  if (!project) return <div className="pad"><h1>Code</h1><p className="muted">Create a project first.</p></div>;
+  const files = info?.files || [];
+  return (
+    <div className="pad">
+      <div className="row">
+        <h1 style={{ flex: 1 }}>Code · {project.name}</h1>
+        <button onClick={newFile}>New file</button>
+        <button onClick={download} disabled={!files.length}>Download zip</button>
+        <button onClick={pull} disabled={busy || !info?.repo}>Pull from GitHub</button>
+        <button onClick={push} disabled={busy || !info?.repo || !files.length}>Push to GitHub (PR)</button>
+      </div>
+      <p className="muted">
+        {info?.repo ? `Repo: ${info.repo}. Push never writes to main: it opens a pull request.` : "No GitHub repo linked yet (GitHub tab). You can still build and edit here, then link one and push."}
+        {info?.pending_deletes ? ` ${info.pending_deletes} deletion(s) will be pushed.` : ""}
+        {info?.last_push_url && <> Last PR: <a className="link" href={info.last_push_url} target="_blank" rel="noreferrer">{info.last_push_url}</a></>}
+      </p>
+      {err && <div className="error">{err}</div>}
+      {note && <p className="muted">{note}</p>}
+      <div className="code">
+        <div className="card">
+          <b>Files ({files.length})</b>
+          {files.map((f) => (
+            <a key={f.path} className="link" style={{ textAlign: "left", fontWeight: f.path === path ? 700 : 400 }} onClick={() => open(f.path)}>
+              {f.path} <span className="muted">· {f.size}b · {f.updated_by}</span>
+            </a>
+          ))}
+          {!files.length && <span className="muted">Empty. Run /task in Chat and Jarvis will put his files here, or create one yourself.</span>}
+        </div>
+        <div className="card">
+          {path ? (
+            <>
+              <div className="row"><b style={{ flex: 1 }}>{path}{dirty ? " ●" : ""}</b>
+                <button onClick={save} disabled={!dirty}>Save</button>
+                <button className="danger" onClick={remove}>Delete</button></div>
+              <textarea className="editor" spellCheck={false} value={text} onChange={(e) => setText(e.target.value)}
+                onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); if (dirty) save(); } }} />
+            </>
+          ) : <span className="muted">Select a file to view or edit it.</span>}
+        </div>
       </div>
     </div>
   );

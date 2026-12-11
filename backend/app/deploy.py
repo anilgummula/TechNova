@@ -39,6 +39,8 @@ def host_for(slug: str, env: str) -> str:
 
 
 def url_for(host: str) -> str:
+    if settings.apps_tls:
+        return f"https://{host}"
     return f"http://{host}" + (f":{settings.apps_http_port}" if settings.apps_http_port != 80 else "")
 
 

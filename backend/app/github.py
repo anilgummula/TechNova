@@ -140,7 +140,8 @@ async def create_branch(full: str, name: str, base: str) -> None:
                json={"ref": f"refs/heads/{name}", "sha": sha})  # 422 = already exists, fine
 
 
-async def commit_files(full: str, branch: str, files: list[tuple[str, bytes]], message: str) -> str:
+async def commit_files(full: str, branch: str, files: list[tuple[str, bytes]], message: str,
+                       deletes: list[str] | None = None) -> str:
     """One atomic commit via the git data API (blobs -> tree -> commit -> ref)."""
     head = await branch_sha(full, branch)
     base_tree = (await _req("GET", f"/repos/{full}/git/commits/{head}")).json()["tree"]["sha"]
@@ -153,8 +154,9 @@ async def commit_files(full: str, branch: str, files: list[tuple[str, bytes]], m
         return {"path": path, "mode": "100644", "type": "blob", "sha": r.json()["sha"]}
 
     entries = await asyncio.gather(*(blob(p, d) for p, d in files))
+    entries = list(entries) + [{"path": p, "mode": "100644", "type": "blob", "sha": None} for p in (deletes or [])]
     tree = (await _req("POST", f"/repos/{full}/git/trees",
-                       json={"base_tree": base_tree, "tree": list(entries)})).json()["sha"]
+                       json={"base_tree": base_tree, "tree": entries})).json()["sha"]
     commit = (await _req("POST", f"/repos/{full}/git/commits",
                          json={"message": message[:500], "tree": tree, "parents": [head]})).json()["sha"]
     await _req("PATCH", f"/repos/{full}/git/refs/heads/{branch}", json={"sha": commit})
@@ -218,3 +220,8 @@ async def zipball(full: str, ref: str, limit: int = 50_000_000) -> bytes:
     if len(r.content) > limit:
         raise GitHubError("Repository archive too large to test (>50MB)")
     return r.content
+
+
+async def tree_paths(full: str, ref: str) -> set[str]:
+    r = await _req("GET", f"/repos/{full}/git/trees/{ref}", params={"recursive": "1"})
+    return {t["path"] for t in r.json().get("tree", []) if t["type"] == "blob"}

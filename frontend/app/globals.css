@@ -44,3 +44,7 @@ button.danger { background:transparent; border-color:var(--err); color:var(--err
 
 textarea { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:9px 12px; width:100%; resize:vertical; }
 .card label { display:flex; flex-direction:column; gap:4px; }
+
+.code { display:grid; grid-template-columns:260px 1fr; gap:12px; margin-top:12px; }
+.editor { min-height:60vh; font-family:ui-monospace, Consolas, monospace; font-size:13px; line-height:1.45; white-space:pre; tab-size:2; }
+@media (max-width:700px) { .code { grid-template-columns:1fr; } }

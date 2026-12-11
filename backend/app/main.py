@@ -10,11 +10,14 @@ from .secrets import SecretsError
 from .config import settings
 from .db import db, ensure_indexes
 from .agents import DEFAULT_AGENTS
-from .routers import auth, projects, chat, agents_router, files, tasks, github_router, qa_router, deploy_router, ops_router, secrets_router
+from .routers import auth, projects, chat, agents_router, files, tasks, github_router, qa_router, deploy_router, ops_router, secrets_router, code_router
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if settings.environment == "production" and (
+            settings.jwt_secret == "dev-secret-change-me" or len(settings.jwt_secret) < 32):
+        raise RuntimeError("Refusing to start in production: set JWT_SECRET to a random string of 32+ characters")
     await ensure_indexes()
     await fail_interrupted()
     for a in DEFAULT_AGENTS:
@@ -31,7 +34,7 @@ app.add_middleware(
     allow_methods=["*"], allow_headers=["*"],
 )
 
-for r in (auth.router, projects.router, chat.router, agents_router.router, files.router, tasks.router, github_router.router, qa_router.router, deploy_router.router, ops_router.router, secrets_router.router):
+for r in (auth.router, projects.router, chat.router, agents_router.router, files.router, tasks.router, github_router.router, qa_router.router, deploy_router.router, ops_router.router, secrets_router.router, code_router.router):
     app.include_router(r, prefix="/api")
 
 

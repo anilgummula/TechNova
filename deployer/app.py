@@ -25,6 +25,7 @@ KEY = os.environ.get("DEPLOYER_KEY", "")
 if not KEY:
     raise SystemExit("DEPLOYER_KEY is required")
 NET = "technova_apps"
+TLS = os.environ.get("APPS_TLS", "").lower() == "true"  # HTTPS via Traefik + Let's Encrypt
 MEM = os.environ.get("DEPLOY_MEMORY", "512m")
 CPUS = float(os.environ.get("DEPLOY_CPUS", "0.5"))
 PIDS = int(os.environ.get("DEPLOY_PIDS", "256"))
@@ -191,11 +192,14 @@ def do_deploy(client, d: DeployIn) -> dict:
               "technova.port": str(d.port), "technova.health_path": d.health_path, "technova.image": d.image,
               "traefik.enable": "true", "traefik.docker.network": NET,
               f"traefik.http.routers.{name}.rule": f"Host(`{d.host}`)",
-              f"traefik.http.routers.{name}.entrypoints": "web",
+              f"traefik.http.routers.{name}.entrypoints": "websecure" if TLS else "web",
               f"traefik.http.services.{name}.loadbalancer.server.port": str(d.port)}
     kw = dict(detach=True, name=name, network=NET, labels=labels, environment=d.env_vars,
               mem_limit=MEM, memswap_limit=MEM, nano_cpus=int(CPUS * 1e9), pids_limit=PIDS,
               security_opt=["no-new-privileges"], restart_policy={"Name": "unless-stopped"})
+    if TLS:
+        labels[f"traefik.http.routers.{name}.tls"] = "true"
+        labels[f"traefik.http.routers.{name}.tls.certresolver"] = "le"
     if not d.compat:
         kw.update(cap_drop=["ALL"], cap_add=["NET_BIND_SERVICE"])
     try:
